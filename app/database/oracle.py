@@ -1,85 +1,78 @@
-from sqlalchemy import create_engine, text
-from sqlalchemy.ext.declarative import declarative_base
-from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import QueuePool
-from app.core.config import settings
 import cx_Oracle
 import logging
+from contextlib import contextmanager
+from app.core.config import settings
 
 logger = logging.getLogger(__name__)
 
-Base = declarative_base()
-
 class OracleDatabase:
     def __init__(self):
-        self.engine = None
-        self.SessionLocal = None
+        self.connection_pool = None
         
     def initialize(self):
         try:
             # Configure Oracle client
             cx_Oracle.init_oracle_client()
             
-            # Create engine with connection pooling
-            self.engine = create_engine(
-                settings.oracle_dsn,
-                poolclass=QueuePool,
-                pool_size=20,
-                max_overflow=30,
-                pool_pre_ping=True,
-                pool_recycle=3600,
-                echo=settings.DEBUG
+            # Create connection pool
+            self.connection_pool = cx_Oracle.create_pool(
+                user=settings.ORACLE_USER,
+                password=settings.ORACLE_PASSWORD,
+                dsn=f"{settings.ORACLE_HOST}:{settings.ORACLE_PORT}/{settings.ORACLE_SERVICE_NAME}",
+                min=5,
+                max=20,
+                increment=1,
+                encoding="UTF-8"
             )
             
-            self.SessionLocal = sessionmaker(
-                autocommit=False,
-                autoflush=False,
-                bind=self.engine
-            )
-            
-            logger.info("Oracle database connection initialized successfully")
+            logger.info("Oracle database connection pool initialized successfully")
             
         except Exception as e:
             logger.error(f"Failed to initialize Oracle database: {e}")
             raise
     
-    def get_session(self):
-        """Get a new database session - caller is responsible for closing it"""
-        if not self.SessionLocal:
-            raise RuntimeError("Database not initialized. Call initialize() first.")
-        return self.SessionLocal()
-    
+    @contextmanager
     def get_connection(self):
-        """Get raw database connection - caller is responsible for closing it"""
-        if not self.engine:
+        """Get a connection from the pool - automatically managed"""
+        if not self.connection_pool:
             raise RuntimeError("Database not initialized. Call initialize() first.")
-        return self.engine.connect()
+        
+        connection = self.connection_pool.acquire()
+        try:
+            yield connection
+        finally:
+            self.connection_pool.release(connection)
     
     def execute_query(self, query: str, params: dict = None):
         """Execute a raw SQL query"""
-        with self.get_session() as session:
+        with self.get_connection() as connection:
             try:
-                result = session.execute(text(query), params or {})
-                session.commit()
+                cursor = connection.cursor()
+                cursor.execute(query, params or {})
+                result = cursor.fetchall()
+                connection.commit()
+                cursor.close()
                 return result
             except Exception as e:
-                session.rollback()
+                connection.rollback()
                 logger.error(f"Query execution failed: {e}")
                 raise
     
     def execute_procedure(self, procedure_name: str, params: dict = None):
         """Execute a stored procedure"""
-        with self.get_session() as session:
+        with self.get_connection() as connection:
             try:
+                cursor = connection.cursor()
                 # Format procedure call
                 param_list = ', '.join([f":{key}" for key in (params or {}).keys()])
                 call_stmt = f"BEGIN {procedure_name}({param_list}); END;"
                 
-                result = session.execute(text(call_stmt), params or {})
-                session.commit()
-                return result
+                cursor.execute(call_stmt, params or {})
+                connection.commit()
+                cursor.close()
+                return True
             except Exception as e:
-                session.rollback()
+                connection.rollback()
                 logger.error(f"Procedure execution failed: {e}")
                 raise
     
@@ -88,27 +81,32 @@ class OracleDatabase:
         if not data:
             return
             
-        with self.get_session() as session:
+        with self.get_connection() as connection:
             try:
+                cursor = connection.cursor()
                 # This is a simplified example - customize based on your needs
                 columns = ', '.join(data[0].keys())
                 placeholders = ', '.join([f":{key}" for key in data[0].keys()])
                 query = f"INSERT INTO {table_name} ({columns}) VALUES ({placeholders})"
                 
-                session.execute(text(query), data)
-                session.commit()
+                cursor.executemany(query, data)
+                connection.commit()
+                cursor.close()
                 logger.info(f"Bulk inserted {len(data)} records into {table_name}")
             except Exception as e:
-                session.rollback()
+                connection.rollback()
                 logger.error(f"Bulk insert failed: {e}")
                 raise
     
     def health_check(self):
         """Check database connection health"""
         try:
-            with self.get_session() as session:
-                result = session.execute(text("SELECT 1 FROM DUAL"))
-                return result.scalar() == 1
+            with self.get_connection() as connection:
+                cursor = connection.cursor()
+                cursor.execute("SELECT 1 FROM DUAL")
+                result = cursor.fetchone()
+                cursor.close()
+                return result and result[0] == 1
         except Exception as e:
             logger.error(f"Health check failed: {e}")
             return False
@@ -116,13 +114,9 @@ class OracleDatabase:
 # Global database instance
 oracle_db = OracleDatabase()
 
-def get_oracle_session():
-    """Dependency to get Oracle database session"""
-    return oracle_db.get_session()
-
-def get_manual_session():
-    """Get a manual session for multi-query transactions"""
-    return oracle_db.get_session()
+def get_oracle_connection():
+    """Dependency to get Oracle database connection"""
+    return oracle_db.get_connection()
 
 def init_oracle_db():
     """Initialize Oracle database on startup"""
@@ -133,18 +127,32 @@ class TransactionManager:
     """Context manager for handling Oracle transactions manually"""
     
     def __init__(self):
-        self.session = None
+        self.connection = None
+        self.cursor = None
         
     def __enter__(self):
-        self.session = oracle_db.get_session()
-        return self.session
+        self.connection = oracle_db.connection_pool.acquire()
+        self.cursor = self.connection.cursor()
+        return self
         
     def __exit__(self, exc_type, exc_val, exc_tb):
-        if self.session:
+        if self.cursor:
+            self.cursor.close()
+        if self.connection:
             if exc_type is not None:
-                self.session.rollback()
+                self.connection.rollback()
                 logger.error(f"Transaction rolled back due to exception: {exc_val}")
             else:
-                self.session.commit()
+                self.connection.commit()
                 logger.info("Transaction committed successfully")
-            self.session.close()
+            oracle_db.connection_pool.release(self.connection)
+    
+    def execute(self, query: str, params: dict = None):
+        """Execute a query within the transaction"""
+        self.cursor.execute(query, params or {})
+        return self.cursor.fetchall()
+    
+    def execute_one(self, query: str, params: dict = None):
+        """Execute a query and fetch one result within the transaction"""
+        self.cursor.execute(query, params or {})
+        return self.cursor.fetchone()

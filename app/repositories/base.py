@@ -1,7 +1,6 @@
 from abc import ABC, abstractmethod
 from typing import List, Optional, Dict, Any
-from sqlalchemy import text
-from sqlalchemy.orm import Session
+from app.database.oracle import TransactionManager
 class BaseRepository(ABC):
     """Abstract base repository class"""
     
@@ -27,27 +26,21 @@ class BaseRepository(ABC):
 
 
 class OracleRepository:
-    """Base class for Oracle database operations"""
+    """Base class for Oracle database operations using pure cx_Oracle"""
     
-    def __init__(self, session: Session):
-        self.session = session
+    def __init__(self, table_name: str):
+        self.table_name = table_name
     
     def execute_query(self, query: str, params: Dict[str, Any] = None) -> Any:
-        """Execute raw SQL query"""
-        return self.session.execute(text(query), params or {})
+        """Execute raw SQL query within a transaction"""
+        with TransactionManager() as tx:
+            return tx.execute(query, params or {})
     
     def execute_procedure(self, procedure_name: str, params: Dict[str, Any] = None) -> Any:
-        """Execute stored procedure"""
+        """Execute stored procedure within a transaction"""
         param_list = ', '.join([f":{key}" for key in (params or {}).keys()])
         call_stmt = f"BEGIN {procedure_name}({param_list}); END;"
-        return self.session.execute(text(call_stmt), params or {})
-    
-    def commit(self):
-        """Commit transaction"""
-        self.session.commit()
-    
-    def rollback(self):
-        """Rollback transaction"""
-        self.session.rollback()
+        with TransactionManager() as tx:
+            tx.cursor.execute(call_stmt, params or {})
 
 

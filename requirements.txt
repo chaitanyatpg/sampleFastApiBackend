@@ -6,8 +6,7 @@ pydantic-settings==2.1.0
 # Database drivers
 cx_Oracle==8.3.0
 
-# SQLAlchemy for Oracle ORM
-sqlalchemy==2.0.23
+# Removed SQLAlchemy - using pure cx_Oracle connections
 
 # Authentication & Security
 python-jose[cryptography]==3.3.0
