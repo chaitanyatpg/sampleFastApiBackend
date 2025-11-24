@@ -1,0 +1,35 @@
+fastapi==0.104.1
+uvicorn[standard]==0.24.0
+pydantic==2.5.0
+pydantic-settings==2.1.0
+
+# Database drivers
+cx_Oracle==8.3.0
+
+# SQLAlchemy for Oracle ORM
+sqlalchemy==2.0.23
+
+# Authentication & Security
+python-jose[cryptography]==3.3.0
+passlib[bcrypt]==1.7.4
+python-multipart==0.0.6
+
+# HTTP client
+httpx==0.25.2
+
+# Development & Testing
+pytest==7.4.3
+pytest-asyncio==0.21.1
+black==23.11.0
+flake8==6.1.0
+isort==5.12.0
+
+# Environment management
+python-dotenv==1.0.0
+
+# System monitoring
+psutil==5.9.6
+
+# Documentation
+mkdocs==1.5.3
+mkdocs-material==9.4.8
